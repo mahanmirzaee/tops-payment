@@ -1,0 +1,115 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// وضعیت یک درخواست پرداخت
+enum PaymentStatus {
+  PENDING
+  QUEUED
+  PROCESSING
+  SUCCEEDED
+  FAILED
+  CANCELLED
+}
+
+// نوع خطا: فنی یعنی قابل تلاش دوباره
+enum FailureKind {
+  TECHNICAL
+  BUSINESS
+}
+
+enum TransactionType {
+  CREDIT
+  DEBIT
+}
+
+enum PaymentEventType {
+  CREATED
+  QUEUED
+  PROCESSING_STARTED
+  SUCCEEDED
+  FAILED
+  RETRY_TRIGGERED
+  CANCELLED
+}
+
+model User {
+  id        String   @id @default(cuid())
+  email     String   @unique
+  name      String?
+  balance   Decimal  @default(0) @db.Decimal(19, 2)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  paymentRequests PaymentRequest[]
+  transactions    Transaction[]
+
+  @@map("users")
+}
+
+// جدول درخواست پرداخت
+model PaymentRequest {
+  id     String @id @default(cuid())
+  userId String
+  user   User   @relation(fields: [userId], references: [id])
+
+  amount      Decimal @db.Decimal(19, 2)
+  reference   String
+  description String?
+
+  status PaymentStatus @default(PENDING)
+
+  idempotencyKey String @unique
+
+  attempts      Int          @default(0)
+  failureReason String?
+  failureKind   FailureKind?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  transaction Transaction?
+  events      PaymentEvent[]
+
+  @@index([userId, status])
+  @@index([reference])
+  @@index([createdAt])
+  @@map("payment_requests")
+}
+
+model Transaction {
+  id     String @id @default(cuid())
+  userId String
+  user   User   @relation(fields: [userId], references: [id])
+
+  paymentRequestId String?         @unique
+  paymentRequest   PaymentRequest? @relation(fields: [paymentRequestId], references: [id])
+
+  type      TransactionType
+  amount    Decimal         @db.Decimal(19, 2)
+  reference String?
+  createdAt DateTime        @default(now())
+
+  @@index([userId, createdAt])
+  @@index([type, createdAt])
+  @@map("transactions")
+}
+
+// جدول رویداد پرداخت: تاریخچه مسیر هر پرداخت
+model PaymentEvent {
+  id               String         @id @default(cuid())
+  paymentRequestId String
+  paymentRequest   PaymentRequest @relation(fields: [paymentRequestId], references: [id], onDelete: Cascade)
+
+  type      PaymentEventType
+  message   String?
+  attempt   Int?
+  createdAt DateTime         @default(now())
+
+  @@index([paymentRequestId, createdAt])
+  @@map("payment_events")
+}
