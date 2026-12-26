@@ -52,7 +52,28 @@ services:
     ports:
       - "3002:3000"
     command: ["sh", "-c", "npx prisma migrate deploy && npm run build && npm run start"]
+  loki:
+      image: grafana/loki:3.5.0
+      container_name: tops_loki
+      command: -config.file=/etc/loki/local-config.yaml
+      ports:
+        - "3100:3100"
+
+  grafana:
+      image: grafana/grafana:12.1.0
+      container_name: tops_grafana
+      environment:
+        GF_SECURITY_ADMIN_USER: admin
+        GF_SECURITY_ADMIN_PASSWORD: admin
+      ports:
+        - "3004:3000"
+      volumes:
+        - tops_grafanadata:/var/lib/grafana
+        - ./grafana/provisioning:/etc/grafana/provisioning
+      depends_on:
+        - loki
 
 volumes:
   tops_pgdata:
   tops_redisdata:
+  tops_grafanadata:

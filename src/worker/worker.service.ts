@@ -6,6 +6,7 @@ import Redis from 'ioredis';
 import { PrismaService } from '../prisma/prisma.service';
 import { RabbitmqService } from '../queue/rabbitmq.service';
 import { retryDelayMs, shouldSimulateFailure } from './failure-simulation';
+import { InjectPinoLogger, PinoLogger } from 'nestjs-pino';
 
 // پیام صف: همان چیزی که سرویس پرداخت موقع ثبت فرستاد.
 interface PaymentMessage {
@@ -14,12 +15,12 @@ interface PaymentMessage {
   amount: string;
   reference: string;
   attempt: number;
+  correlationId?: string;
 }
 
 // ورکر: پیام را از صف می‌گیرد و پردازش می‌کند.
 @Injectable()
 export class WorkerService implements OnModuleInit, OnModuleDestroy {
-  private readonly logger = new Logger(WorkerService.name);
   private channel: Channel | null = null;
   private redis: Redis | null = null;
 
@@ -27,6 +28,8 @@ export class WorkerService implements OnModuleInit, OnModuleDestroy {
     private readonly prisma: PrismaService,
     private readonly queue: RabbitmqService,
     private readonly config: ConfigService,
+    @InjectPinoLogger(WorkerService.name)
+    private readonly logger: PinoLogger,
   ) {}
 
   get maxAttempts(): number {
@@ -63,8 +66,6 @@ export class WorkerService implements OnModuleInit, OnModuleDestroy {
     await this.channel.consume(this.queue.queueName, (msg) => void this.handleMessage(msg), {
       noAck: false,
     });
-
-    this.logger.log(`[worker] consuming from queue=${this.queue.queueName}`);
   }
 
   async onModuleDestroy() {
@@ -144,7 +145,14 @@ export class WorkerService implements OnModuleInit, OnModuleDestroy {
       this.logger.warn(`[worker] payment ${payment.id} already ${payment.status}, skipping`);
       return;
     }
-
+    this.logger.info(
+      {
+        paymentId: payment.id,
+        correlationId: payload.correlationId,
+        attempt: payment.attempts + 1,
+      },
+      'processing payment',
+    );
     // وضعیت به در حال پردازش تغییر می‌کند و رویدادش ثبت می‌شود.
     await this.prisma.$transaction(async (tx) => {
       await tx.paymentRequest.update({
@@ -221,9 +229,15 @@ export class WorkerService implements OnModuleInit, OnModuleDestroy {
     });
 
     if (result.deducted) {
-      this.logger.log(`[worker] payment ${payment.id} succeeded, amount=${amount.toString()}`);
+      this.logger.info(
+        { paymentId: payment.id, correlationId: payload.correlationId, amount: amount.toString() },
+        'payment succeeded',
+      );
     } else {
-      this.logger.warn(`[worker] payment ${payment.id} failed: insufficient funds`);
+      this.logger.warn(
+        { paymentId: payment.id, correlationId: payload.correlationId },
+        'payment failed: insufficient funds',
+      );
     }
   }
 
@@ -257,7 +271,14 @@ export class WorkerService implements OnModuleInit, OnModuleDestroy {
 
       const delay = retryDelayMs(attempts, this.retryBaseMs);
       this.logger.warn(
-        `[worker] payment ${paymentId} technical failure, retry ${attempts}/${this.maxAttempts} in ${delay}ms`,
+        {
+          paymentId,
+          correlationId: payload.correlationId,
+          attempts,
+          maxAttempts: this.maxAttempts,
+          delayMs: delay,
+        },
+        'technical failure, retrying',
       );
       await new Promise((resolve) => setTimeout(resolve, delay));
       channel.nack(msg, false, true);
@@ -288,7 +309,8 @@ export class WorkerService implements OnModuleInit, OnModuleDestroy {
       .catch(() => undefined);
 
     this.logger.error(
-      `[worker] payment ${paymentId} failed after ${attempts} attempts, sending to DLQ`,
+      { paymentId, correlationId: payload.correlationId, attempts },
+      'payment failed after retries, sending to DLQ',
     );
     channel.nack(msg, false, false);
   }

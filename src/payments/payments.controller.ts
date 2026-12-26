@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Post, Query, UseInterceptors } from '@nestjs/common';
+import { Body, Controller, Get, Param, Post, Query, Req, UseInterceptors } from '@nestjs/common';
 import { NoFilesInterceptor } from '@nestjs/platform-express';
 import { ApiBody, ApiConsumes, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { CreatePaymentDto } from './dto/create-payment.dto';
@@ -14,8 +14,8 @@ export class PaymentsController {
   @ApiConsumes('application/json', 'multipart/form-data')
   @ApiBody({ type: CreatePaymentDto })
   @UseInterceptors(NoFilesInterceptor())
-  create(@Body() dto: CreatePaymentDto) {
-    return this.paymentsService.create(dto);
+  create(@Body() dto: CreatePaymentDto, @Req() req: { id?: string }) {
+    return this.paymentsService.create(dto, req.id);
   }
 
   @Get(':id')

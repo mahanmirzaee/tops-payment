@@ -10,19 +10,20 @@ import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { RabbitmqService } from '../queue/rabbitmq.service';
 import { CreatePaymentDto } from './dto/create-payment.dto';
+import { InjectPinoLogger, PinoLogger } from 'nestjs-pino';
 
 // سرویس پرداخت: ثبت درخواست و فرستادن آن به صف.
 
 @Injectable()
 export class PaymentsService {
-  private readonly logger = new Logger(PaymentsService.name);
-
   constructor(
     private readonly prisma: PrismaService,
     private readonly queue: RabbitmqService,
+    @InjectPinoLogger(PaymentsService.name)
+    private readonly logger: PinoLogger,
   ) {}
 
-  async create(dto: CreatePaymentDto) {
+  async create(dto: CreatePaymentDto, correlationId?: string) {
     const { reference, description, userId } = dto;
     const amount = new Prisma.Decimal(dto.amount);
     if (amount.lessThanOrEqualTo(0)) {
@@ -78,11 +79,12 @@ export class PaymentsService {
         amount: payment.amount.toString(),
         reference: payment.reference,
         attempt: 0,
+        correlationId,
       })
       .catch((error: unknown) => {
         this.logger.error(
-          `failed to publish payment ${payment.id}`,
-          error instanceof Error ? error.stack : String(error),
+          { paymentId: payment.id, correlationId, err: error },
+          'failed to publish payment',
         );
         return false;
       });
@@ -94,6 +96,10 @@ export class PaymentsService {
         'payment is stored as PENDING but could not be queued, retry with the same idempotencyKey',
       );
     }
+    this.logger.info(
+      { paymentId: payment.id, correlationId, userId: payment.userId },
+      'payment queued',
+    );
 
     // پیام به صف رفت: وضعیت به در صف تغییر می‌کند و رویدادش ثبت می‌شود.
     return this.prisma.$transaction(async (tx) => {
